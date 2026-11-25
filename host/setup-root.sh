@@ -13,6 +13,7 @@
 #   4. Loads uinput at boot (virtual keyboard/mouse/gamepads for the stream).
 #   5. Applies network sysctls sized for 100+ Mbps video bursts.
 #   6. Streams the login screen while nobody is logged in (type the password from the Mac).
+#      It leaves the login policy (/etc/gdm/custom.conf) alone.
 set -euo pipefail
 
 TARGET_USER="${1:-${SUDO_USER:-}}"
@@ -114,10 +115,7 @@ printf '%s\n' "${SUDO_USER:-$USER}" > /etc/lightpath/greeter/user
 install -m 644 "$GREETER_SRC"/lightpath-greeter.service "$GREETER_SRC"/lightpath-greeter-watch.service /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now lightpath-greeter-watch.service
-# Earlier versions logged back in by themselves (timed login); the login screen is reachable
-# from the Mac now, so the password stays required.
-if [[ -f /etc/gdm/custom.conf ]]; then
-  sed -i '/^TimedLogin\(Enable\)\?=/d; /^TimedLoginDelay=/d' /etc/gdm/custom.conf
-fi
+# The login policy (/etc/gdm/custom.conf: automatic or timed login, or a password) belongs to
+# the PC's own setup, not to Lightpath: the login-screen stream works either way.
 
 log "Root setup done."

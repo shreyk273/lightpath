@@ -31,8 +31,8 @@ and paste works between the Mac and the PC in both directions (text and pictures
 trackpad scrolls, pinches to zoom and swipes back/forward the way it does on the Mac. Swipe
 between spaces (or Cmd+Tab out of full screen with Ctrl+Option+Shift+Z first) to get back to the Mac.
 
-**Logged out?** Connect anyway: you see the PC's login screen, type your password, and the
-stream follows you to the desktop by itself.
+**Logged out?** Connect anyway: you see the PC's login screen, type your password (unless the PC
+logs back in by itself), and the stream follows you to the desktop by itself.
 
 In Terminal, `lightpath status` shows how the PC is reachable and how fast the link is;
 `lightpath wake` just wakes it.
