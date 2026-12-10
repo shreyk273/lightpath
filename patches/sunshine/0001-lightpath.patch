@@ -1,5 +1,5 @@
 From f2cbe1cc89c7d24e2cd085aff4b0bcbd44b2a4ba Mon Sep 17 00:00:00 2001
-From: Shreyansh Kaushik <189843244+shreyk273@users.noreply.github.com>
+From: Lightpath <lightpath@localhost>
 Date: Tue, 17 Nov 2026 00:23:24 -0800
 Subject: [PATCH] Lightpath: GNOME virtual display capture, Linux NVENC
  split-frame, Mac client input, clipboard sharing
@@ -11,7 +11,6 @@ Subject: [PATCH] Lightpath: GNOME virtual display capture, Linux NVENC
 - Mac clients (lightpathClient=mac): macOS shortcut translation (src/mac_keymap.h) and
   pixel-precise touchpad scrolling through Mutter's remote desktop API
 - clipboard sharing for paired clients: GET/POST /lightpath/clipboard (text, PNG)
-
 ---
  cmake/compile_definitions/linux.cmake         |  12 +-
  cmake/prep/options.cmake                      |   2 +

@@ -3,6 +3,10 @@
 #
 #   sudo bash host/setup-root.sh <username>
 #
+# host/install.sh runs this for you. Settings (environment variables):
+#   LIGHTPATH_BASE_PORT  Sunshine's base port (default 47989)
+#   LIGHTPATH_NAME       name of this PC in Moonlight (default: the hostname)
+#
 #   1. Installs Tailscale (private network for streaming from other Wi-Fi
 #      networks) and the toolchain for building Lightpath's patched Sunshine
 #      (CUDA for zero-copy NVENC, npm for the web UI). Sunshine itself is built
@@ -12,18 +16,18 @@
 #   3. Enables tailscaled and lets <username> control it without sudo.
 #   4. Loads uinput at boot (virtual keyboard/mouse/gamepads for the stream).
 #   5. Applies network sysctls sized for 100+ Mbps video bursts.
-#   6. Streams the login screen while nobody is logged in (type the password from the Mac).
-#      It leaves the login policy (/etc/gdm/custom.conf) alone.
+#   6. With GDM: streams the login screen while nobody is logged in, so you can type the
+#      password from the Mac. It leaves the login policy (/etc/gdm/custom.conf) alone.
 set -euo pipefail
 
 TARGET_USER="${1:-${SUDO_USER:-}}"
 [[ -n "$TARGET_USER" ]] || { echo "usage: $0 <username>" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || { echo "must run as root" >&2; exit 1; }
 
-# Sunshine's default base port (47989) puts its video socket on 47998/udp, which
-# is already used on this machine, so Lightpath shifts every Sunshine port by
-# +1000. Keep in sync with host/config/sunshine.conf (port = ...).
-BASE_PORT="${LIGHTPATH_BASE_PORT:-48989}"
+# Sunshine's ports are all relative to its base port (port = ... in sunshine.conf).
+BASE_PORT="${LIGHTPATH_BASE_PORT:-47989}"
+[[ "$BASE_PORT" =~ ^[0-9]+$ ]] || { echo "bad LIGHTPATH_BASE_PORT: $BASE_PORT" >&2; exit 1; }
+PC_NAME="${LIGHTPATH_NAME:-$(uname -n)}"
 TCP_PORTS="$((BASE_PORT - 5)),${BASE_PORT},$((BASE_PORT + 1)),$((BASE_PORT + 21))"
 UDP_RANGE="$((BASE_PORT + 9)):$((BASE_PORT + 21))"
 LAN_V4=(10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16)
@@ -32,13 +36,13 @@ LAN_V6=(fe80::/10 fc00::/7)
 log() { printf '\033[1;36m[lightpath]\033[0m %s\n' "$*"; }
 
 # --------------------------------------------------------------------------- 1. packages
-PKGS=(tailscale cuda npm appstream-glib cmake git make nodejs shaderc python-jinja
-      appstream desktop-file-utils libmfx miniupnpc gst-plugin-pipewire)
+PKGS=(tailscale base-devel cuda npm appstream-glib cmake git make nodejs shaderc python-jinja
+      appstream desktop-file-utils libmfx miniupnpc gst-plugin-pipewire ffmpeg)
 MISSING=()
 for p in "${PKGS[@]}"; do pacman -Q "$p" >/dev/null 2>&1 || MISSING+=("$p"); done
 if ((${#MISSING[@]})); then
   log "Installing packages: ${MISSING[*]}"
-  # Prefer the plain Arch build of tailscale: some CachyOS mirrors lag behind their own database.
+  # Take tailscale from Arch's own [extra] repository, also on Arch-based distributions.
   pacman -S --noconfirm "${MISSING[@]/#tailscale/extra/tailscale}"
 fi
 
@@ -106,15 +110,25 @@ sysctl --system >/dev/null
 # is gone. A second Sunshine runs only while that login screen shows, reading the screen straight
 # from the graphics card, so the Mac can still connect and type the password. Once the desktop
 # is back it hands over to the desktop Sunshine.
-GREETER_SRC="$(cd "$(dirname "$0")" && pwd)/greeter"
-LIBEXEC_LP=/usr/local/libexec/lightpath
-install -d "$LIBEXEC_LP" /etc/lightpath/greeter
-install -m 755 "$GREETER_SRC"/greeter-wake "$GREETER_SRC"/greeter-sync "$GREETER_SRC"/lightpath-greeter-watch "$LIBEXEC_LP/"
-install -m 644 "$GREETER_SRC"/sunshine.conf "$GREETER_SRC"/apps.json /etc/lightpath/greeter/
-printf '%s\n' "${SUDO_USER:-$USER}" > /etc/lightpath/greeter/user
-install -m 644 "$GREETER_SRC"/lightpath-greeter.service "$GREETER_SRC"/lightpath-greeter-watch.service /etc/systemd/system/
-systemctl daemon-reload
-systemctl enable --now lightpath-greeter-watch.service
+if systemctl is-enabled --quiet gdm.service 2>/dev/null; then
+  log "Login-screen streaming (GDM)"
+  GREETER_SRC="$(cd "$(dirname "$0")" && pwd)/greeter"
+  LIBEXEC_LP=/usr/local/libexec/lightpath
+  install -d "$LIBEXEC_LP" /etc/lightpath/greeter
+  install -m 755 "$GREETER_SRC"/greeter-wake "$GREETER_SRC"/greeter-sync "$GREETER_SRC"/lightpath-greeter-watch "$LIBEXEC_LP/"
+  install -m 644 "$GREETER_SRC"/apps.json /etc/lightpath/greeter/
+  # Same name and port as the desktop Sunshine, so Moonlight sees one PC.
+  { printf 'sunshine_name = %s\nport = %s\n' "$PC_NAME" "$BASE_PORT"; cat "$GREETER_SRC"/sunshine.conf; } \
+    > /etc/lightpath/greeter/sunshine.conf
+  chmod 644 /etc/lightpath/greeter/sunshine.conf
+  printf '%s\n' "$TARGET_USER" > /etc/lightpath/greeter/user
+  install -m 644 "$GREETER_SRC"/lightpath-greeter.service "$GREETER_SRC"/lightpath-greeter-watch.service /etc/systemd/system/
+  systemctl daemon-reload
+  systemctl enable lightpath-greeter-watch.service
+  systemctl restart lightpath-greeter-watch.service
+else
+  log "GDM is not the display manager: skipping login-screen streaming"
+fi
 # The login policy (/etc/gdm/custom.conf: automatic or timed login, or a password) belongs to
 # the PC's own setup, not to Lightpath: the login-screen stream works either way.
 

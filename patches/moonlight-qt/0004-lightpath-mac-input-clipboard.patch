@@ -1,5 +1,5 @@
 From 9756b8a6395df3008312410b57601514d3c317f1 Mon Sep 17 00:00:00 2001
-From: Shreyansh Kaushik <189843244+shreyk273@users.noreply.github.com>
+From: Lightpath <lightpath@localhost>
 Date: Tue, 17 Nov 2026 07:21:00 -0800
 Subject: [PATCH] macOS: native trackpad, Cmd shortcuts and shared clipboard
  for Lightpath hosts
@@ -31,7 +31,6 @@ Clipboard
 
 Pure logic lives in trackpad.h / ClipboardSyncState with a standalone test
 (tests/lightpath/lightpath_input_test.cpp).
-
 ---
  app/app.pro                              |   9 +-
  app/backend/nvhttp.cpp                   |  56 +++-

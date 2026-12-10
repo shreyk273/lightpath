@@ -1,5 +1,5 @@
 From 7ac3d532723cc532d8a9de7dc6d17fc320dc2e14 Mon Sep 17 00:00:00 2001
-From: Shreyansh Kaushik <189843244+shreyk273@users.noreply.github.com>
+From: Lightpath <lightpath@localhost>
 Date: Tue, 17 Nov 2026 00:27:23 -0800
 Subject: [PATCH] macOS: hold a latency-critical NSActivity while streaming
 

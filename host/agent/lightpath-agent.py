@@ -10,7 +10,9 @@ authentication, so no passwords or PINs have to be typed anywhere.
 Endpoints
   GET  /status            host facts the Mac caches for waking and connecting
   POST /pair   pin=NNNN   approve the Moonlight pairing request coming from the caller's address
-  POST /wake-intent       "I woke you to stream remotely": keep the projector off after resume
+  POST /wake-intent       "I woke you to stream": writes $XDG_RUNTIME_DIR/lightpath/remote-wake
+                          (time and caller), for your own scripts that run after a resume
+  POST /diag              save a text report from the Mac in ~/.local/share/lightpath/diag/
   GET  /speedtest?mb=N    N MiB of incompressible data for a bandwidth estimate (max 64)
 """
 import base64
@@ -31,8 +33,23 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+SUNSHINE_CONF = Path.home() / ".config/sunshine/sunshine.conf"
+
+
+def sunshine_setting(key, default=None):
+    """A value from sunshine.conf (the first one, as Sunshine reads it)."""
+    try:
+        for line in SUNSHINE_CONF.read_text().splitlines():
+            k, sep, v = line.partition("=")
+            if sep and k.strip() == key and v.strip():
+                return v.strip()
+    except OSError:
+        pass
+    return default
+
+
 PORT = int(os.environ.get("LIGHTPATH_AGENT_PORT", "48900"))
-SUNSHINE_PORT = int(os.environ.get("LIGHTPATH_BASE_PORT", "48989"))
+SUNSHINE_PORT = int(os.environ.get("LIGHTPATH_BASE_PORT") or sunshine_setting("port", "47989"))
 CRED_FILE = Path.home() / ".config/lightpath/sunshine-web.cred"
 WAKE_RELAY_FILE = Path.home() / ".config/lightpath/wake-relay"  # e.g. https://ntfy.sh/<secret topic>
 RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "lightpath"
@@ -138,8 +155,8 @@ def stream_active():
 
 # --------------------------------------------------------------------------- speakers
 # While a client streams, Sunshine makes its own virtual sink the default output; it is meant
-# to switch back afterwards but can fail (a broken PulseAudio context), and the projector's HDMI
-# output vanishes while its screen is off for the stream. This guard keeps the user's speakers:
+# to switch back afterwards but can fail (a broken PulseAudio context), and an HDMI output can
+# vanish while its screen is off for the stream. This guard keeps the user's speakers:
 # it remembers the last output the user picked and puts sound back on it whenever no stream runs.
 SPEAKERS_FILE = Path.home() / ".config/lightpath/speakers"
 STREAM_GRACE = 10  # seconds after a stream during which output changes are Sunshine's, not the user's
@@ -238,14 +255,7 @@ def wake_relay():
 
 def sunshine_name():
     """The name Moonlight knows this PC by (sunshine_name in sunshine.conf)."""
-    try:
-        for line in (Path.home() / ".config/sunshine/sunshine.conf").read_text().splitlines():
-            key, _, value = line.partition("=")
-            if key.strip() == "sunshine_name" and value.strip():
-                return value.strip()
-    except OSError:
-        pass
-    return socket.gethostname()
+    return sunshine_setting("sunshine_name") or socket.gethostname()
 
 
 def screen_state():

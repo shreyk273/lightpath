@@ -3,9 +3,9 @@
  *
  *   lightpath-wake <mac> <target> [<target>...]
  *
- * <mac>     aa:bb:cc:dd:ee:ff (dashes also accepted)
+ * <mac>     00:11:22:33:44:55 (dashes also accepted)
  * <target>  IPv4 address (broadcast addresses allowed), IPv6 address, or either with a port:
- *           192.168.1.255   192.168.1.50:9   2601:db8::1   [2601:db8::1]:40009   host.example
+ *           192.0.2.255   192.0.2.10:9   2001:db8::1   [2001:db8::1]:9   host.example
  *
  * Each target receives the packet 3 times, 120 ms apart (Wi-Fi drops are common and a
  * sleeping radio may miss the first one). The payload is the standard 6 x 0xFF followed by 16

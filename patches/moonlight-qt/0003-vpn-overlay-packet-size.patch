@@ -1,5 +1,5 @@
 From fed45b8c6e7b61d196340ee6300d70e5cedbfeaa Mon Sep 17 00:00:00 2001
-From: Shreyansh Kaushik <189843244+shreyk273@users.noreply.github.com>
+From: Lightpath <lightpath@localhost>
 Date: Tue, 17 Nov 2026 01:30:46 -0800
 Subject: [PATCH] Size packets for Tailscale overlays when the route is
  detected as a VPN

@@ -1,5 +1,5 @@
 #!/bin/bash
-# lightpath - stream your PC to this Mac with the best settings for wherever you are.
+# lightpath - stream your PC to this Mac, with settings picked for the network you are on.
 #
 #   lightpath                 wake the PC if needed, pick the fastest route, start streaming
 #   lightpath steam           same, but open Steam Big Picture
@@ -9,6 +9,8 @@
 #   lightpath set KEY VALUE   change a setting (see `lightpath settings`)
 #   lightpath settings        show settings
 #   lightpath update          update Moonlight, the helpers and this command
+#
+# Settings live in ~/Library/Application Support/Lightpath/config (see `lightpath settings`).
 #
 # Works with macOS's built-in bash 3.2 (no Homebrew needed).
 set -u
@@ -21,19 +23,20 @@ MOONLIGHT_APP="/Applications/Moonlight.app"
 MOONLIGHT="$MOONLIGHT_APP/Contents/MacOS/Moonlight"
 TAILSCALE="/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 AGENT_PORT=48900
+REPO="${LIGHTPATH_REPO:-shreyk273/lightpath}"
 
 # ------------------------------------------------------------------ settings (overridable)
-PC_NAME="lightpath-pc"          # Tailscale machine name of the PC
-SUNSHINE_PORT=48989
+PC_NAME=""                       # Tailscale machine name of the PC (empty: found at pairing)
+SUNSHINE_PORT=auto               # auto = the port the PC reports, or a number
 LAN_BITRATE_KBPS=150000          # same Wi-Fi: picture quality first
 LAN_CODEC=HEVC
-REMOTE_CODEC=AV1                 # away: best quality per bit (M3 and newer decode AV1 in hardware)
+REMOTE_CODEC=auto                # away: auto = AV1 on M3 and newer (hardware AV1 decode), else HEVC
 REMOTE_MAX_KBPS=80000
 REMOTE_MIN_KBPS=6000
 REMOTE_HEADROOM=65               # use this % of the measured bandwidth
-FPS=120
+FPS=auto                         # auto = this Mac's screen refresh rate, or a number
 RESOLUTION=auto                  # auto = this Mac's screen below the notch, or WIDTHxHEIGHT
-WAKE_PORT=9                      # router port forwarded to the PC for waking from outside
+WAKE_PORT=9                      # UDP port for magic packets sent from outside the home network
 WAKE_TIMEOUT=75
 mkdir -p "$SUPPORT"
 # shellcheck disable=SC1090
@@ -58,8 +61,27 @@ ts() { [ -x "$TAILSCALE" ] && "$TAILSCALE" "$@" 2>/dev/null; }
 ts_ip() {
     local ip
     ip="$(json "$HOSTJSON" tailscale.ips.0)"
-    [ -n "$ip" ] || ip="$(ts ip -4 "$PC_NAME" | head -1)"
+    [ -n "$ip" ] || [ -z "$PC_NAME" ] || ip="$(ts ip -4 "$PC_NAME" | head -1)"
     printf '%s' "$ip"
+}
+
+sport() { # Sunshine's base port on the PC
+    local p
+    if [ "$SUNSHINE_PORT" != auto ] && [ -n "$SUNSHINE_PORT" ]; then echo "$SUNSHINE_PORT"; return; fi
+    p="$(json "$HOSTJSON" sunshine_port)"
+    echo "${p:-47989}"
+}
+
+find_pc() { # Tailscale name of the PC: the setting, or the online Linux machine running the agent
+    local ip name os rest
+    if [ -n "$PC_NAME" ]; then echo "$PC_NAME"; return 0; fi
+    ts status | while read -r ip name _ os rest; do
+        [ "$os" = linux ] || continue
+        case "$rest" in *offline*) continue ;; esac
+        if curl -fsS -m 3 "http://$ip:$AGENT_PORT/status?format=plist" -o /dev/null 2>/dev/null; then
+            echo "$name"; break
+        fi
+    done
 }
 
 refresh_host() { # pull fresh facts from the PC's agent over Tailscale
@@ -86,11 +108,11 @@ lan_ip() { json "$HOSTJSON" lan.ipv4; }
 route() { # prints "lan IP" or "tailscale IP" for the fastest working path, or nothing
     local ip
     ip="$(lan_ip)"
-    if [ -n "$ip" ] && port_open "$ip" "$SUNSHINE_PORT"; then
+    if [ -n "$ip" ] && port_open "$ip" "$(sport)"; then
         echo "lan $ip"; return 0
     fi
     ip="$(ts_ip)"
-    if [ -n "$ip" ] && port_open "$ip" "$SUNSHINE_PORT"; then
+    if [ -n "$ip" ] && port_open "$ip" "$(sport)"; then
         echo "tailscale $ip"; return 0
     fi
     return 1
@@ -127,7 +149,7 @@ send_wake() {
     [ -n "$mac" ] || die "I don't know the PC's network address yet. Run 'lightpath pair' once while the PC is on."
     # shellcheck disable=SC2046
     "$LIBEXEC/lightpath-wake" "$mac" $(wake_targets | sort -u) >/dev/null 2>&1 || true
-    # Always-on helper at home (e.g. a home hub) that wakes the PC from anywhere.
+    # Optional always-on device at home that wakes the PC on request (see the README).
     # Asked on the first round and then every ~16 s (the wait loop calls us every 2 s).
     WAKE_ROUND=$(( ${WAKE_ROUND:-0} + 1 ))
     local relay
@@ -145,12 +167,12 @@ wake_and_wait() {
     start=$(date +%s)
     while [ $(( $(date +%s) - start )) -lt "$WAKE_TIMEOUT" ]; do
         send_wake
-        # Leave a "keep the projector off" note as early as the PC can take it: it decides
-        # about the projector a few seconds after waking, often before Sunshine answers.
+        # Tell the PC early that this wake is for a stream (scripts on the PC can read it
+        # right after resume, often before Sunshine answers).
         curl -fsS -m 1 -X POST "http://$(ts_ip):$AGENT_PORT/wake-intent" >/dev/null 2>&1 &
         sleep 2
         if r="$(route)"; then
-            # Tell the PC this was a remote wake so it leaves the projector off.
+            # Again, now that the PC is surely up.
             curl -fsS -m 3 -X POST "http://$(ts_ip):$AGENT_PORT/wake-intent" >/dev/null 2>&1 || true
             echo "$r"; return 0
         fi
@@ -166,7 +188,26 @@ screen_size() { # native size of the built-in display below the notch, in pixels
         var s = $.NSScreen.screens.objectAtIndex(0);
         var f = s.frame, k = s.backingScaleFactor, top = 0;
         try { top = s.safeAreaInsets.top; } catch (e) {}
-        Math.round(f.size.width * k) + "x" + Math.round((f.size.height - top) * k);' 2>/dev/null || echo "3024x1890"
+        Math.round(f.size.width * k) + "x" + Math.round((f.size.height - top) * k);' 2>/dev/null || echo "1920x1080"
+}
+
+remote_codec() { # AV1 gives the best picture per bit, but only M3 and newer decode it in hardware
+    local chip gen
+    if [ "$REMOTE_CODEC" != auto ]; then echo "$REMOTE_CODEC"; return; fi
+    chip="$(sysctl -n machdep.cpu.brand_string 2>/dev/null)"
+    gen="$(printf '%s' "$chip" | sed -n 's/^Apple M\([0-9][0-9]*\).*/\1/p')"
+    if [ -n "$gen" ] && [ "$gen" -ge 3 ]; then echo AV1; else echo HEVC; fi
+}
+
+screen_fps() { # refresh rate of the built-in display (macOS 12+), 60 if unknown
+    local fps
+    if [ "$FPS" != "auto" ]; then echo "$FPS"; return; fi
+    fps="$(osascript -l JavaScript -e '
+        ObjC.import("AppKit");
+        var n = 0;
+        try { n = $.NSScreen.screens.objectAtIndex(0).maximumFramesPerSecond; } catch (e) {}
+        n;' 2>/dev/null)"
+    case "$fps" in ''|*[!0-9]*|0) echo 60 ;; *) echo "$fps" ;; esac
 }
 
 measure_kbps() { # TCP throughput from the PC through Tailscale, in kbit/s
@@ -178,7 +219,7 @@ measure_kbps() { # TCP throughput from the PC through Tailscale, in kbit/s
 
 path_kind() { # direct or relayed Tailscale connection
     local out
-    out="$(ts ping -c 3 --until-direct --timeout 3s "$PC_NAME")"
+    out="$(ts ping -c 3 --until-direct --timeout 3s "$(ts_ip)")"
     case "$out" in
         *"via DERP"*) echo "relayed" ;;
         *"via "*) echo "direct" ;;
@@ -188,7 +229,7 @@ path_kind() { # direct or relayed Tailscale connection
 
 # ------------------------------------------------------------------ commands
 cmd_connect() {
-    local app="${1:-Desktop}" r kind addr kbps codec size measured pathinfo
+    local app="${1:-Desktop}" r kind addr kbps codec size fps measured pathinfo
     [ -x "$MOONLIGHT" ] || die "Moonlight is not installed. Re-run the Lightpath installer."
     refresh_host >/dev/null 2>&1 || true
     [ -f "$HOSTJSON" ] || die "Not set up yet. Run 'lightpath pair' while the PC is on."
@@ -197,6 +238,7 @@ cmd_connect() {
     kind="${r%% *}"; addr="${r#* }"
     refresh_host >/dev/null 2>&1 || true  # fresh facts (login screen or desktop) after a wake
     size="$(screen_size)"
+    fps="$(screen_fps)"
 
     if [ "$kind" = "lan" ]; then
         kbps=$LAN_BITRATE_KBPS; codec=$LAN_CODEC
@@ -207,11 +249,11 @@ cmd_connect() {
         kbps=$(( measured * REMOTE_HEADROOM / 100 ))
         [ "$kbps" -gt "$REMOTE_MAX_KBPS" ] && kbps=$REMOTE_MAX_KBPS
         [ "$kbps" -lt "$REMOTE_MIN_KBPS" ] && kbps=$REMOTE_MIN_KBPS
-        codec=$REMOTE_CODEC
+        codec="$(remote_codec)"
         pathinfo="$pathinfo, measured $((measured / 1000)) Mbps"
     fi
     say "Route: $pathinfo"
-    say "Stream: ${size} @ ${FPS} fps, $((kbps / 1000)) Mbps, $codec, app \"$app\""
+    say "Stream: ${size} @ ${fps} fps, $((kbps / 1000)) Mbps, $codec, app \"$app\""
 
     # Moonlight only reads command-line options when it starts, so restart it if it is open.
     if pgrep -x Moonlight >/dev/null; then
@@ -223,14 +265,14 @@ cmd_connect() {
     # leave it stuck. The address is the fallback for a PC it doesn't know by name yet.
     local target
     target="$(json "$HOSTJSON" sunshine_name)"
-    [ -n "$target" ] || target="$addr:$SUNSHINE_PORT"
+    [ -n "$target" ] || target="$addr:$(sport)"
     # Desktop: the pointer follows the Mac's own cursor movement (absolute), exactly like a Mac
     # app. Games: relative movement, so mouse-look works. Ctrl+Option+Shift+M switches live.
     local mouse=--absolute-mouse
     [ "$app" = "Desktop" ] || mouse=--no-absolute-mouse
     # Full screen keeps Cmd+Tab, Cmd+Space, Cmd+Q, ... for the PC; swipe between spaces to leave.
     open -a "$MOONLIGHT_APP" --args stream "$target" "$app" \
-        --resolution "$size" --fps "$FPS" --bitrate "$kbps" --video-codec "$codec" \
+        --resolution "$size" --fps "$fps" --bitrate "$kbps" --video-codec "$codec" \
         --display-mode borderless --no-vsync --no-frame-pacing --game-optimization \
         --no-quit-after --keep-awake --capture-system-keys fullscreen "$mouse"
     if [ "$(json "$HOSTJSON" screen)" = login ]; then
@@ -279,21 +321,31 @@ cmd_status() {
         warn "PC: not reachable"
     fi
     ip="$(ts_ip)"; [ -n "$ip" ] && say "PC Tailscale address: $ip"
-    say "This Mac's screen: $(screen_size)"
+    say "This Mac's screen: $(screen_size) at $(screen_fps) Hz"
     [ -x "$LIBEXEC/awdl-guard" ] && "$LIBEXEC/awdl-guard" --status | sed 's/^/  awdl-guard: /'
 }
 
 cmd_pair() {
-    local ip pin result
+    local ip pin result name
     [ -x "$MOONLIGHT" ] || die "Moonlight is not installed."
-    ip="$(ts ip -4 "$PC_NAME" | head -1)"
-    [ -n "$ip" ] || die "Can't find '$PC_NAME' on Tailscale. Open Tailscale and sign in with the same account as the PC."
-    port_open "$ip" "$SUNSHINE_PORT" || die "The PC is not reachable over Tailscale. Is it on?"
-    refresh_host || die "The PC answered but its details could not be read (details in ~/Library/Logs/lightpath.log)."
+    ts status >/dev/null || die "Tailscale is not connected. Open Tailscale and sign in with the same account as the PC."
+    name="$(find_pc)"
+    [ -n "$name" ] || die "No PC running Lightpath found on Tailscale. Is the PC on and signed in to the same Tailscale account? You can also name it: lightpath set PC_NAME <tailscale-name>"
+    ip="$(ts ip -4 "$name" | head -1)"
+    [ -n "$ip" ] || die "Can't find '$name' on Tailscale. Open Tailscale and sign in with the same account as the PC."
+    if [ -z "$PC_NAME" ]; then
+        cmd_set PC_NAME "$name" >/dev/null
+        PC_NAME="$name"
+        say "Found the PC on Tailscale: $name"
+    fi
+    curl -fsS -m 4 "http://$ip:$AGENT_PORT/status?format=plist" -o "$HOSTJSON.new" 2>>"$LOG" \
+        && plutil -lint -s "$HOSTJSON.new" >>"$LOG" 2>&1 && mv "$HOSTJSON.new" "$HOSTJSON" \
+        || die "The PC's Lightpath agent did not answer on $ip (details in ~/Library/Logs/lightpath.log)."
+    port_open "$ip" "$(sport)" || die "Sunshine on the PC is not reachable over Tailscale (port $(sport)). Is it running?"
     pin="$(jot -r 1 1000 9999)"
     say "Pairing Moonlight with the PC…"
     pgrep -x Moonlight >/dev/null && osascript -e 'tell application "Moonlight" to quit' >/dev/null 2>&1 && sleep 1
-    open -a "$MOONLIGHT_APP" --args pair "$ip:$SUNSHINE_PORT" --pin "$pin"
+    open -a "$MOONLIGHT_APP" --args pair "$ip:$(sport)" --pin "$pin"
     result="$(curl -sS -m 45 -X POST "http://$ip:$AGENT_PORT/pair" --data-urlencode "pin=$pin" \
         --data-urlencode "name=$(scutil --get ComputerName 2>/dev/null || hostname)")"
     case "$result" in
@@ -305,7 +357,7 @@ cmd_pair() {
 cmd_set() {
     [ $# -eq 2 ] || die "usage: lightpath set KEY VALUE"
     case "$1" in
-        PC_NAME|SUNSHINE_PORT|LAN_BITRATE_KBPS|LAN_CODEC|REMOTE_CODEC|REMOTE_MAX_KBPS|REMOTE_MIN_KBPS|REMOTE_HEADROOM|FPS|RESOLUTION|WAKE_PORT|WAKE_TIMEOUT) ;;
+        REPO|PC_NAME|SUNSHINE_PORT|LAN_BITRATE_KBPS|LAN_CODEC|REMOTE_CODEC|REMOTE_MAX_KBPS|REMOTE_MIN_KBPS|REMOTE_HEADROOM|FPS|RESOLUTION|WAKE_PORT|WAKE_TIMEOUT) ;;
         *) die "unknown setting $1" ;;
     esac
     touch "$CONFIG"
@@ -332,9 +384,9 @@ case "${1:-connect}" in
         # Re-run the installer: newest Moonlight build, helpers and this command. Settings and
         # pairing are kept.
         curl -fsSL -H "Accept: application/vnd.github.raw" \
-            "https://api.github.com/repos/shreyk273/lightpath/contents/mac/install.sh?ref=main" | bash ;;
+            "https://api.github.com/repos/$REPO/contents/mac/install.sh?ref=main" | LIGHTPATH_REPO="$REPO" bash ;;
     set) shift; cmd_set "$@" ;;
     settings) cmd_settings ;;
-    -h|--help|help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' ;;
+    -h|--help|help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' ;;
     *) die "unknown command: $1 (try 'lightpath help')" ;;
 esac

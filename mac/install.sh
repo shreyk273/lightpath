@@ -6,9 +6,13 @@
 # Installs/updates: Tailscale (if missing), Lightpath's Moonlight build, awdl-guard (keeps the
 # Wi-Fi radio from hopping channels while streaming), the `lightpath` command, a "Lightpath" app
 # for the Dock, tuned Moonlight settings, and pairs with your PC automatically.
+#
+# Optional environment variables:
+#   LIGHTPATH_PC    Tailscale name of the PC (default: the online Linux machine running Lightpath)
+#   LIGHTPATH_REPO  GitHub repository to install from (default: shreyk273/lightpath), for forks
 set -euo pipefail
 
-REPO="shreyk273/lightpath"
+REPO="${LIGHTPATH_REPO:-shreyk273/lightpath}"
 RAW="https://raw.githubusercontent.com/$REPO/main"
 REL="https://github.com/$REPO/releases/download/mac-latest"
 OFFICIAL_DMG="https://github.com/moonlight-stream/moonlight-qt/releases/download/v6.2.0/Moonlight-6.2.0.dmg"
@@ -69,17 +73,17 @@ if [ ! -d "$TS_APP" ]; then
         || die "Tailscale needs your Mac password to install. Run the installer again."
 fi
 open -a "$TS_APP" || true
-say "Connecting to your PC through Tailscale…"
+say "Waiting for Tailscale…"
+TS_UP=0
 for i in $(seq 1 150); do
-    PC_IP="$("$TS" ip -4 lightpath-pc 2>/dev/null | head -1 || true)"
-    if [ -n "$PC_IP" ] && "$TS" status >/dev/null 2>&1; then break; fi
+    if "$TS" status >/dev/null 2>&1; then TS_UP=1; break; fi
     if [ "$i" -eq 3 ]; then
         warn "Click the Tailscale icon in the menu bar (top right) and sign in"
         warn "with the same account you used on the PC. I'll wait."
     fi
     sleep 2
 done
-[ -n "${PC_IP:-}" ] || die "Couldn't see the PC on Tailscale. Sign in to Tailscale and run this again."
+[ "$TS_UP" = 1 ] || die "Tailscale is not connected. Sign in to Tailscale and run this again."
 
 # ------------------------------------------------------------------ downloads
 say "Downloading Lightpath…"
@@ -133,6 +137,13 @@ LP_DIR="$HOME/Library/Lightpath"
 LP_BIN="$LP_DIR/lightpath"
 mkdir -p "$LP_DIR"
 install -m 755 "$WORK/lightpath" "$LP_BIN"
+if [ -n "${LIGHTPATH_PC:-}" ]; then
+    "$LP_BIN" set PC_NAME "$LIGHTPATH_PC" >/dev/null
+fi
+# A fork: `lightpath update` keeps installing from it.
+if [ "$REPO" != "shreyk273/lightpath" ]; then
+    "$LP_BIN" set REPO "$REPO" >/dev/null
+fi
 printf '#!/bin/bash\n# Lightpath: the command lives in your Library so updates need no password.\nexec "$HOME/Library/Lightpath/lightpath" "$@"\n' > "$WORK/lightpath-shim"
 
 # ------------------------------------------------------------------ Moonlight settings
@@ -141,13 +152,19 @@ SIZE="$(osascript -l JavaScript -e '
     ObjC.import("AppKit");
     var s = $.NSScreen.screens.objectAtIndex(0), f = s.frame, k = s.backingScaleFactor, top = 0;
     try { top = s.safeAreaInsets.top; } catch (e) {}
-    Math.round(f.size.width * k) + "x" + Math.round((f.size.height - top) * k);' 2>/dev/null || echo 3024x1890)"
+    Math.round(f.size.width * k) + "x" + Math.round((f.size.height - top) * k);' 2>/dev/null || echo 1920x1080)"
 W="${SIZE%x*}"; H="${SIZE#*x}"
+FPS="$(osascript -l JavaScript -e '
+    ObjC.import("AppKit");
+    var n = 0;
+    try { n = $.NSScreen.screens.objectAtIndex(0).maximumFramesPerSecond; } catch (e) {}
+    n;' 2>/dev/null || true)"
+case "$FPS" in ''|*[!0-9]*|0) FPS=60 ;; esac
 D="com.moonlight-stream.Moonlight"
 defaults write "$D" defaultver -int 2
 defaults write "$D" width -int "$W"
 defaults write "$D" height -int "$H"
-defaults write "$D" fps -int 120
+defaults write "$D" fps -int "$FPS"
 defaults write "$D" bitrate -int 150000
 defaults write "$D" unlockbitrate -bool true
 defaults write "$D" autoadjustbitrate -bool false
@@ -241,7 +258,7 @@ fi
 printf '\n\033[1;32m✓ Lightpath is ready.\033[0m\n'
 echo "  • Open \"Lightpath\" (Spotlight or Applications) to stream your PC's desktop."
 echo "  • Open \"Lightpath Steam\" to go straight to Steam Big Picture."
-echo "  • Screen: ${W}x${H} at 120 Hz. Press Ctrl+Option+Shift+Q to stop streaming."
+echo "  • Screen: ${W}x${H} at ${FPS} Hz. Press Ctrl+Option+Shift+Q to stop streaming."
 echo "  • Mac shortcuts work on the PC (Cmd+C/V, Cmd+Tab, Option+arrows…), copy/paste is shared."
 [ "$PAIRED" = 1 ] || warn "Pairing didn't finish. Turn the PC on and run: lightpath pair"
 [ "$NEED_PASSWORD_LATER" = 0 ] || warn "Everything is updated except a system piece that needs your Mac password; it'll ask again next update (everything works meanwhile)."
